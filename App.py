@@ -1,491 +1,497 @@
-import streamlit as st
-import tensorflow as tf
+import base64
+import io
+from html import escape
+
 import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-import seaborn as sns
-from Ensemble_functions import output_label,ensemble_output,image_preprocess,load_models
-from PIL import Image
-import gdown
+import streamlit as st
+from PIL import Image, ImageOps
 
-st.set_page_config(layout="wide")
+from Ensemble_functions import ensemble_output, image_preprocess, load_models
 
-st.title('Brain Tumor Predictor')
-st.write('An approach that incorporates the power of deep learning Ensembles to identify Brain Tumours from the images')
-st.subheader("Description")
-st.write("")
-col1,col2,col3,col4 = st.columns([1,5,5,1])
-# Glioma
-with col2:
-    with st.expander("1. Glioma"):
-        st.markdown('''
-    <h4>Description:</h4> 
-    Gliomas are a type of tumor that occurs in the brain and spinal cord. These tumors originate from glial cells, which support and protect neurons. Gliomas can vary in aggressiveness, ranging from low-grade (slow-growing) to high-grade (fast-growing and malignant).
-    
-    <h4>Common Symptoms:</h4> 
-    Headaches, seizures, nausea, memory problems, or speech issues, depending on the location of the tumor.
-    
-    <h4>Treatment:</h4> 
-    Treatment options include surgery, radiation therapy, and chemotherapy.
-    ''', unsafe_allow_html=True)
+CLASS_NAMES = ["Glioma", "Meningioma", "No Tumour", "Pituitary"]
+DISPLAY_NAMES = {
+    "Glioma": "Glioma",
+    "Meningioma": "Meningioma",
+    "No Tumour": "No tumor",
+    "Pituitary": "Pituitary tumor",
+}
+NETWORKS = ["DenseNet169", "VGG19", "Xception", "EfficientNetV2B2"]
 
-# Meningioma
-with col3:
-    with st.expander("2. Meningioma"):
-        st.markdown('''
-    <h4>Description:</h4> 
-    Meningiomas are tumors that develop in the meninges, the protective layers of tissue covering the brain and spinal cord. Most meningiomas are benign (non-cancerous), though they can cause significant problems if they grow large enough to press on the brain.
-    
-    <h4>Common Symptoms:</h4> 
-    Headaches, vision problems, hearing loss, or seizures, depending on the tumor's location.
-    
-    <h4>Treatment:</h4> 
-    Treatment often involves surgery, and in some cases, radiation therapy may be used.
-    ''', unsafe_allow_html=True)
+HIGH_SHARE = 0.70
+SECONDARY_SHARE = 0.15
 
-# Pituitary Tumor
-with col2:
-    with st.expander("3. Pituitary Tumor"):
-        st.markdown('''
-    <h4>Description:</h4> 
-    Pituitary tumors form in the pituitary gland, located at the base of the brain. These tumors can affect hormone production, leading to various symptoms. Most pituitary tumors are benign and can be functioning (hormone-producing) or non-functioning.
-    
-    <h4>Common Symptoms:</h4> 
-    Hormonal imbalances, vision problems, fatigue, or unexplained weight changes.
-    
-    <h4>Treatment:</h4> 
-    Treatment includes medication to manage hormone levels, surgery to remove the tumor, and sometimes radiation therapy.
-    ''', unsafe_allow_html=True)
+# Reference text shown under "The four classes"
+CLASS_REFERENCE = {
+    "Glioma": {
+        "description": "Gliomas are a type of tumor that occurs in the brain and spinal cord. They originate from glial cells, which support and protect neurons. Gliomas range from low-grade (slow-growing) to high-grade (fast-growing and malignant).",
+        "second_title": "Common symptoms",
+        "second": "Headaches, seizures, nausea, memory problems or speech issues, depending on the location of the tumor.",
+        "third_title": "Treatment",
+        "third": "Options include surgery, radiation therapy and chemotherapy.",
+    },
+    "Meningioma": {
+        "description": "Meningiomas develop in the meninges, the protective layers of tissue covering the brain and spinal cord. Most are benign (non-cancerous), though they can cause significant problems if they grow large enough to press on the brain.",
+        "second_title": "Common symptoms",
+        "second": "Headaches, vision problems, hearing loss or seizures, depending on the tumor's location.",
+        "third_title": "Treatment",
+        "third": "Often surgery. In some cases radiation therapy may be used.",
+    },
+    "Pituitary": {
+        "description": "Pituitary tumors form in the pituitary gland, at the base of the brain. They can affect hormone production, leading to various symptoms. Most are benign and can be functioning (hormone-producing) or non-functioning.",
+        "second_title": "Common symptoms",
+        "second": "Hormonal imbalances, vision problems, fatigue or unexplained weight changes.",
+        "third_title": "Treatment",
+        "third": "Medication to manage hormone levels, surgery to remove the tumor and sometimes radiation therapy.",
+    },
+    "No Tumour": {
+        "description": "The networks found nothing in the image that matches the three tumor classes. Other conditions are outside what they were trained to recognize.",
+        "second_title": "What it means",
+        "second": "This result does not rule out a tumor or any other neurological condition.",
+        "third_title": "What to do",
+        "third": "Seek medical advice to confirm the result.",
+    },
+}
 
-# No Tumor
-with col3:
-    with st.expander("4. No Tumor"):
-        st.markdown('''
-    <h4>Description:</h4> 
-    This category indicates that the brain scan does not show the presence of any tumor. The image appears to be free from abnormalities related to brain tumors.
-    
-    <h4>Implications:</h4> 
-    While this category suggests no tumor, it’s important for users to seek medical advice to confirm the results and ensure no other neurological conditions are present.
-    ''', unsafe_allow_html=True)
+# Guidance shown once a class has been predicted
+GUIDANCE = {
+    "Glioma": {
+        "facts": [
+            ("Urgency", "High, immediate medical attention recommended"),
+            ("Type", "Primary brain tumor originating from glial cells"),
+            ("Location", "Can occur in the brain or spine"),
+            ("Symptoms", "Headaches, particularly in the morning, seizures, progressive neurological deficits, changes in mental status"),
+        ],
+        "steps": [
+            "Consult a neuro-oncologist immediately",
+            "Ask about an additional MRI with contrast",
+            "Consider biopsy for grading",
+            "Discuss treatment options (surgery, radiation, chemotherapy)",
+        ],
+        "timeline": [
+            ("3–6 months", "Potential significant growth and symptom intensification"),
+            ("6–12 months", "Risk of increased intracranial pressure"),
+            ("Beyond 12 months", "Risk of substantial neurological impact"),
+        ],
+        "monitoring": [
+            "MRI follow-up every 2–3 months initially",
+            "Monthly clinical evaluations",
+            "Regular neurological assessments",
+        ],
+    },
+    "Meningioma": {
+        "facts": [
+            ("Urgency", "Moderate, medical evaluation needed"),
+            ("Type", "Usually benign tumor in the meninges"),
+            ("Growth", "Typically slow"),
+            ("Symptoms", "Headaches, vision problems, hearing loss, memory issues"),
+        ],
+        "steps": [
+            "Schedule a consultation with a neurologist",
+            "Ask whether regular monitoring is recommended",
+            "Discuss treatment options based on size and location",
+            "Plan follow-up MRI scans to monitor growth",
+        ],
+        "timeline": [
+            ("6–12 months", "Minimal to moderate growth expected"),
+            ("1–2 years", "Potential for noticeable size increase"),
+            ("2–5 years", "Variable growth patterns"),
+        ],
+        "monitoring": [
+            "MRI follow-up every 6 months initially",
+            "Annual clinical evaluations",
+            "Symptom-based assessments",
+        ],
+    },
+    "Pituitary": {
+        "facts": [
+            ("Urgency", "Moderate, medical evaluation needed"),
+            ("Type", "Tumor in the pituitary gland"),
+            ("Impact", "May affect hormone production"),
+            ("Symptoms", "Hormonal imbalances, vision changes, headaches, fatigue"),
+        ],
+        "steps": [
+            "Consult an endocrinologist",
+            "Test hormone levels",
+            "Have a visual field examination",
+            "Discuss treatment options",
+        ],
+        "timeline": [
+            ("3–6 months", "Hormone level monitoring crucial"),
+            ("6–12 months", "Potential impact on surrounding structures"),
+            ("1–2 years", "Variable growth patterns"),
+        ],
+        "monitoring": [
+            "Hormone level tests every 3 months",
+            "MRI follow-up every 6 months",
+            "Regular vision and endocrine assessment",
+        ],
+    },
+    "No Tumour": {
+        "facts": [
+            ("Status", "No apparent tumor detected"),
+            ("Note", "Regular check-ups still recommended"),
+        ],
+        "steps": [
+            "Maintain regular medical check-ups",
+            "Monitor any persistent symptoms",
+            "Consider follow-up imaging if symptoms persist",
+            "Discuss other potential causes of symptoms with a healthcare provider",
+        ],
+    },
+}
 
+CSS = """
+<style>
+:root {
+  --page: #141415; --card: #19191b; --raised: #232325;
+  --line: rgba(237, 237, 237, 0.09);
+  --text: #ededed; --text-2: #a1a1a6; --muted: #8b8b91;
+  --accent: #e6c25c;
+  --mono: "Source Code Pro", ui-monospace, Consolas, monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-testid="stMainBlockContainer"] { max-width: 1200px; padding: 40px 32px 64px; }
+[data-testid="stHeader"] { background: transparent; }
 
+.bt-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 8px 32px;
+  padding-bottom: 24px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+.bt-head h1 { font-size: 32px; line-height: 40px; font-weight: 500; letter-spacing: 0; margin: 0; padding: 0; color: var(--text); }
+.bt-head p { margin: 4px 0 0; font-size: 16px; line-height: 24px; color: var(--text-2); max-width: 62ch; }
+.bt-head .bt-note { font-size: 14px; line-height: 20px; color: var(--text-2); }
 
-# st.divider()
-# st.subheader('Download the images the model has trained on')
+.bt-h2 { font-size: 20px; line-height: 28px; font-weight: 500; margin: 0; padding: 0; color: var(--text); }
+.bt-h3 { font-size: 14px; line-height: 20px; font-weight: 500; margin: 0 0 8px; padding: 0; color: var(--text-2); }
+.bt-section { margin-top: 32px; }
+.bt-p { font-size: 15px; line-height: 24px; color: var(--text); margin: 0; max-width: 68ch; }
+.bt-small { font-size: 14px; line-height: 20px; color: var(--text-2); margin: 0; max-width: 68ch; }
 
-# gdown.download("https://drive.google.com/file/d/1LvSKvWVLMu11lD8cly-4Fj5aboQPdmGr/view?usp=sharing",output = "BrainTumor_1.zip")
-# with open("BrainTumor_1.zip","rb") as f:
-#          st.download_button(label='download data',
-#                            data = f,
-#                            mime='application/zip')
+/* Scan viewer */
+.bt-film { position: relative; background: #000; border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  height: 440px; padding: 40px 16px 16px; display: grid; grid-template-columns: minmax(0, 1fr) 88px; grid-template-rows: minmax(0, 1fr); gap: 16px; }
+.bt-film .bt-scan { width: 100%; height: 100%; object-fit: contain; display: block; }
+.bt-film .bt-tag { position: absolute; top: 12px; font: 400 12px/16px var(--mono); color: #b4b4b9; }
+.bt-film .bt-name { left: 16px; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-film .bt-size { right: 16px; }
+.bt-film figure { align-self: end; margin: 0; }
+.bt-film figure img { display: block; width: 88px; height: 88px; border: 1px solid rgba(237, 237, 237, 0.2); border-radius: 4px; }
+.bt-film figcaption { font: 400 12px/16px var(--mono); color: #b4b4b9; padding-top: 8px; }
 
+/* Uploader and button */
+[data-testid="stFileUploaderDropzone"] { background: var(--card); border: 1px dashed rgba(237, 237, 237, 0.2); border-radius: 12px;
+  transition: border-color 150ms var(--ease), background-color 150ms var(--ease); }
+[data-testid="stFileUploaderDropzone"]:hover { border-color: rgba(237, 237, 237, 0.4); }
+/* Until a file is chosen the drop zone takes the place of the viewer */
+[data-testid="stFileUploaderDropzone"]:has([data-testid="stFileUploaderDropzoneInstructions"]) { min-height: 320px; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+[data-testid="stFileUploaderDropzone"]:has([data-testid="stFileUploaderDropzoneInstructions"]) [data-testid="stFileUploaderDropzoneInstructions"] { flex: 0 0 auto; width: auto; justify-content: center; }
+[data-testid="stBaseButton-primary"] { min-height: 44px; background: var(--text); color: #141415; border: 1px solid transparent; font-weight: 500;
+  transition: background-color 150ms var(--ease), transform 150ms var(--ease); }
+[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primary"]:focus { background: #fff; color: #141415; border-color: transparent; }
+[data-testid="stBaseButton-primary"]:active { transform: scale(0.98); }
+[data-testid="stBaseButton-primary"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; }
+[data-testid="stBaseButton-primary"]:disabled { background: var(--raised); color: var(--muted); border-color: var(--line); }
 
-st.divider()
-# st.header('Data Visualization')
-# with st.expander('View training data distribution'):
-#          data_df = pd.DataFrame(data={'Glioma':5284,'Meningioma':5356,"No Tumour":5828,"Pituitary":6380},index=[0])
-#          st.bar_chart(data=data_df,color=['#06C','#4CB140','#009596','#F0AB00'],stack=False)
-st.header('Upload the image')
-file = st.file_uploader(label='Image file',
-                 label_visibility='hidden'
-                 ,type=['png', 'jpg','jpeg'])
+/* Result */
+.bt-result .bt-class { font-size: 44px; line-height: 48px; font-weight: 500; letter-spacing: -0.01em; color: var(--text); margin: 0; padding: 0; }
+.bt-result .bt-agree { font-size: 16px; line-height: 24px; color: var(--text-2); margin: 8px 0 0; }
+.bt-result .bt-caution { margin: 16px 0 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  font-size: 14px; line-height: 20px; color: var(--text); }
 
-model_input = 0
-if file is not None:
-    image = Image.open(file)
-    image_array = np.array(image)
-    preprocessed_img = image_preprocess(image_array)
-    preprocessed_img_np = preprocessed_img.numpy()
-    model_input = preprocessed_img_np
-    col1, col2, col3 = st.columns([1, 2, 1])  # Adjust the ratios if needed
+.bt-table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 20px; margin: 0; }
+.bt-table th, .bt-table td { border: 0; border-bottom: 1px solid var(--line); padding: 12px 16px 12px 0; text-align: left; vertical-align: baseline; }
+.bt-table thead th { font-size: 13px; font-weight: 400; color: var(--muted); padding: 0 16px 8px 0; }
+.bt-table tbody th { font-weight: 400; color: var(--text-2); }
+.bt-table td { color: var(--text); }
+.bt-table .bt-num { text-align: right; padding-right: 0; padding-left: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bt-table .bt-mark::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 8px; background: rgba(237, 237, 237, 0.28); }
+.bt-table .bt-with .bt-mark::before { background: var(--accent); }
+.bt-table .bt-wait { color: var(--muted); }
 
-    with col2:  # Center column
-        st.image(preprocessed_img_np, use_column_width=True)
+.bt-bars { display: grid; grid-template-columns: max-content 1fr max-content; gap: 12px 16px; align-items: center; font-size: 15px; line-height: 20px; margin: 0; }
+.bt-bars .bt-label { color: var(--text-2); }
+.bt-bars .bt-val { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.bt-bars .bt-track { height: 8px; border-radius: 4px; background: var(--raised); overflow: hidden; }
+.bt-bars .bt-fill { display: block; height: 8px; border-radius: 4px; background: #77777d; }
+.bt-bars .bt-lead { color: var(--text); }
+.bt-bars .bt-fill.bt-lead { background: var(--accent); }
 
+.bt-facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 24px; margin: 0; padding: 0 !important; font-size: 15px; line-height: 24px; }
+.bt-facts dt { margin: 0; padding: 0; color: var(--text-2); font-weight: 400; }
+.bt-facts dd { margin: 0; padding: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.bt-list { margin: 0; padding: 0 0 0 20px !important; font-size: 15px; line-height: 24px; color: var(--text); }
+.bt-list li { margin: 0 0 8px; padding-left: 4px; }
+.bt-list li::marker { color: var(--muted); }
+.bt-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px 48px; }
+.bt-foot { margin-top: 40px; padding-top: 24px; border-top: 1px solid var(--line); }
 
-
-# Define paths to local model files
-import os
-weights_dir = os.path.join(os.path.dirname(__file__), 'weights')
-densenet_path = os.path.join(weights_dir, "densenet169_model.keras")
-vgg19_path = os.path.join(weights_dir, "VGG19_model .keras")  # Note the space before .keras
-xception_path = os.path.join(weights_dir, "xception_model.keras")
-effnet_path = os.path.join(weights_dir, "EfficientNetV2B2_model.keras")
-
-
-st.write("")
-left, middle, right = st.columns([1,1,1])
-with middle:
-         click = st.button('Predict',use_container_width=True)
-
-output_arr = 0
-class_name_predicted = ""
-if click:
-         with st.spinner('Loading models...'):
-                  try:
-                      # Load all models using the load_models function
-                      densenet, vgg19, xception, effnet = load_models()
-                  except FileNotFoundError as e:
-                      st.error("Model files not found in weights directory. Please ensure all model files are present in the weights folder.")
-                      st.stop()
-                  except Exception as e:
-                      st.error(f"Error loading models: {str(e)}")
-                      st.stop()
-         st.success("Models loaded successfully")
-    
-         st.subheader('Comprehensive Analysis Results')
-         with st.spinner('Analyzing image with multiple neural networks.....'):
-                 output_arr, class_name_predicted = ensemble_output(model_input,densenet,vgg19,xception,effnet)
-         
-         # Main probability display
-         with st.expander("Overall Probability Distribution", expanded=True):
-             col1, col2 = st.columns([2,1])
-             with col1:
-                 # Create metrics with enhanced visual feedback
-                 for i, (label, prob) in enumerate(zip(['Glioma', 'Meningioma', 'No Tumour', 'Pituitary'], output_arr)):
-                     # Determine confidence level and icon
-                     if prob >= 0.7:
-                         confidence_icon = "HIGH"
-                         confidence_text = "High Confidence"
-                     elif prob >= 0.4:
-                         confidence_icon = "MODERATE"
-                         confidence_text = "Moderate Confidence"
-                     else:
-                         confidence_icon = "LOW"
-                         confidence_text = "Low Confidence"
-                     
-                     st.metric(
-                         label=f"{confidence_icon} • {label}",
-                         value=f"{prob * 100:.2f}%",
-                         help=f"{confidence_text} - {label} prediction probability"
-                     )
-                     st.progress(prob)
-             
-             with col2:
-                 # Add a mini summary
-                 st.markdown(f"""
-                 #### Quick Stats
-                 - **Highest Probability**: {max(output_arr) * 100:.1f}%
-                 - **Prediction Spread**: {(max(output_arr) - min(output_arr)) * 100:.1f}%
-                 - **Secondary Match**: {sorted(output_arr, reverse=True)[1] * 100:.1f}%
-                 """)
-
-         # Model Consensus Analysis
-         with st.expander("Individual Model Analysis"):
-             st.markdown("### Model Consensus Analysis")
-             st.markdown("""
-             Each model in our ensemble specializes in different aspects of tumor detection:
-             - **DenseNet169**: Excels in feature reuse and complex pattern recognition
-             - **VGG19**: Strong at hierarchical feature learning
-             - **Xception**: Specialized in spatial and channel-wise feature separation
-             - **EfficientNetV2B2**: Optimized for both accuracy and efficiency
-             """)
-             
-             # Create columns for each model's contribution
-             col1, col2, col3, col4 = st.columns(4)
-             
-             with col1:
-                 st.markdown("#### DenseNet169")
-                 st.metric(label="Weight", value=f"{0.2557384390257846*100:.1f}%")
-                 
-             with col2:
-                 st.markdown("#### VGG19")
-                 st.metric(label="Weight", value=f"{0.25118489053640114*100:.1f}%")
-                 
-             with col3:
-                 st.markdown("#### Xception")
-                 st.metric(label="Weight", value=f"{0.2428057094724688*100:.1f}%")
-                 
-             with col4:
-                 st.markdown("#### EfficientNetV2B2")
-                 st.metric(label="Weight", value=f"{0.2502709609653457*100:.1f}%")
-
-         # Technical Details
-         with st.expander("Technical Analysis Details"):
-             st.markdown("### Technical Metrics")
-             st.markdown("""
-             #### Image Processing Specifications
-             - **Input Resolution**: 128x128 pixels
-             - **Color Channels**: RGB (3 channels)
-             - **Normalization**: Values scaled to [0,1]
-             
-             #### Model Ensemble Architecture
-             - **Number of Models**: 4
-             - **Combined Parameters**: >100 million
-             - **Aggregation Method**: Weighted Average
-             - **Decision Threshold**: Dynamic based on confidence scores
-             
-             #### Prediction Confidence Levels
-             - **High**: >70% probability
-             - **Moderate**: 40-70% probability
-             - **Low**: <40% probability
-             """)
-             
-             # Add prediction entropy calculation
-             probs = np.array(output_arr)
-             entropy = -np.sum(probs * np.log2(probs + 1e-10))
-             max_entropy = -np.log2(1/4)  # maximum possible entropy for 4 classes
-             certainty = 1 - (entropy / max_entropy)
-             
-             st.markdown(f"""
-             #### Prediction Metrics
-             - **Prediction Entropy**: {entropy:.2f} bits
-             - **Model Certainty**: {certainty*100:.1f}%
-             - **Confidence Margin**: {(sorted(output_arr, reverse=True)[0] - sorted(output_arr, reverse=True)[1])*100:.1f}%
-             """)
-
-         # Separator before final prediction
-         st.markdown("---")
-
-         
-         # Display main prediction
-         st.markdown(f'''
-    <div style="
-        background-color: #d4edda;
-        color: #155724;
-        padding: 10px;
-        border-radius: 5px;
-        font-size: 24px;
-        border: 1px solid #c3e6cb;
-        margin-bottom: 20px;
-        ">
-        <strong>Primary Prediction:</strong> {class_name_predicted}
-    </div>
-''', unsafe_allow_html=True)
-
-         # Detailed Analysis Section
-         st.subheader("Detailed Analysis Report")
-         
-         # Get the probability threshold for warnings
-         HIGH_PROB_THRESHOLD = 0.70
-         MODERATE_PROB_THRESHOLD = 0.15
-
-         # Get the top 2 predictions
-         probabilities = list(zip(['Glioma', 'Meningioma', 'No Tumour', 'Pituitary'], output_arr))
-         sorted_probs = sorted(probabilities, key=lambda x: x[1], reverse=True)
-         primary_prediction = sorted_probs[0]
-         secondary_prediction = sorted_probs[1]
-
-         # Display confidence level
-         confidence_color = "#28a745" if primary_prediction[1] > HIGH_PROB_THRESHOLD else "#ffc107"
-         st.markdown(f"""
-         ### Confidence Assessment
-         <div style="padding: 10px; border-radius: 5px; background-color: {confidence_color}; color: {'#000' if primary_prediction[1] <= HIGH_PROB_THRESHOLD else '#fff'};">
-         <strong>Primary diagnosis confidence: {primary_prediction[1]*100:.1f}%</strong>
-         </div>
-         """, unsafe_allow_html=True)
-
-         # Show secondary concerns if significant
-         if secondary_prediction[1] > MODERATE_PROB_THRESHOLD:
-             st.markdown(f"""
-             **Secondary Consideration**: There is a {secondary_prediction[1]*100:.1f}% probability of {secondary_prediction[0]}
-             """)
-         
-         # Advanced Predictive Analysis Section
-         if class_name_predicted != "No Tumour":
-             with st.expander("Advanced Predictive Analysis", expanded=True):
-                 st.markdown("### Predictive Risk Assessment")
-                 
-                 # Calculate risk factors based on model confidence and prediction patterns
-                 primary_confidence = max(output_arr)
-                 secondary_confidence = sorted(output_arr, reverse=True)[1]
-                 confidence_ratio = primary_confidence / (secondary_confidence + 1e-6)
-                 
-                 # Estimate tumor stage based on confidence patterns
-                 def estimate_stage(confidence, tumor_type):
-                     if tumor_type == "Glioma":
-                         if confidence > 0.85: return "Potentially Advanced (III-IV)", "High"
-                         elif confidence > 0.70: return "Potentially Intermediate (II-III)", "Moderate to High"
-                         else: return "Potentially Early (I-II)", "Moderate"
-                     elif tumor_type == "Meningioma":
-                         if confidence > 0.85: return "Potentially Grade II-III", "Moderate to High"
-                         elif confidence > 0.70: return "Potentially Grade I-II", "Moderate"
-                         else: return "Potentially Grade I", "Low to Moderate"
-                     elif tumor_type == "Pituitary":
-                         if confidence > 0.85: return "Potentially Macroadenoma", "Moderate to High"
-                         elif confidence > 0.70: return "Potentially Microadenoma", "Moderate"
-                         else: return "Early Stage/Small", "Low to Moderate"
-                     return "Indeterminate", "Unknown"
-
-                 stage_estimate, risk_level = estimate_stage(primary_confidence, class_name_predicted)
-                 
-                 # Calculate progression risk factors
-                 progression_risk = min(0.95, primary_confidence * 1.2)  # Cap at 95%
-                 intervention_urgency = "High" if progression_risk > 0.8 else "Moderate" if progression_risk > 0.6 else "Low"
-                 
-                 # Display Stage Analysis
-                 st.markdown(f"""
-                 #### Estimated Staging Analysis
-                 - **Estimated Stage**: {stage_estimate}
-                 - **Risk Level**: {risk_level}
-                 - **Confidence in Assessment**: {primary_confidence*100:.1f}%
-                 
-                 #### Progression Analysis
-                 - **Estimated Progression Risk**: {progression_risk*100:.1f}%
-                 - **Intervention Urgency**: {intervention_urgency}
-                 
-                 #### Temporal Predictions
-                 """)
-                 
-                 # Time-based predictions
-                 if class_name_predicted == "Glioma":
-                     st.markdown("""
-                     **Typical Progression Timeline** (without intervention):
-                     - **3-6 months**: Potential significant growth and symptom intensification
-                     - **6-12 months**: Risk of increased intracranial pressure
-                     - **Beyond 12 months**: Risk of substantial neurological impact
-                     
-                     **Recommended Monitoring**:
-                     - MRI follow-up every 2-3 months initially
-                     - Monthly clinical evaluations
-                     - Regular neurological assessments
-                     """)
-                 elif class_name_predicted == "Meningioma":
-                     st.markdown("""
-                     **Typical Progression Timeline** (without intervention):
-                     - **6-12 months**: Minimal to moderate growth expected
-                     - **1-2 years**: Potential for noticeable size increase
-                     - **2-5 years**: Variable growth patterns
-                     
-                     **Recommended Monitoring**:
-                     - MRI follow-up every 6 months initially
-                     - Annual clinical evaluations
-                     - Symptom-based assessments
-                     """)
-                 elif class_name_predicted == "Pituitary":
-                     st.markdown("""
-                     **Typical Progression Timeline** (without intervention):
-                     - **3-6 months**: Hormone level monitoring crucial
-                     - **6-12 months**: Potential impact on surrounding structures
-                     - **1-2 years**: Variable growth patterns
-                     
-                     **Recommended Monitoring**:
-                     - Hormone level tests every 3 months
-                     - MRI follow-up every 6 months
-                     - Regular vision and endocrine assessment
-                     """)
-                 
-                 # Risk Factors and Recommendations
-                 st.markdown("""
-                 #### Key Risk Factors
-                 """)
-                 
-                 risk_col1, risk_col2 = st.columns(2)
-                 with risk_col1:
-                     st.markdown("""
-                     **Growth Indicators**:
-                     - Image characteristics
-                     - Location specifics
-                     - Pattern recognition
-                     """)
-                 with risk_col2:
-                     st.markdown("""
-                     **Progression Factors**:
-                     - Tumor type profile
-                     - Confidence patterns
-                     - Statistical trends
-                     """)
-                 
-                 # Important Medical Disclaimer
-                 st.markdown("""
-                 > **Important Medical Notice**: These predictions are based on statistical analysis and general patterns. They should not be used as the sole basis for medical decisions. Individual cases may vary significantly. Always consult with healthcare professionals for personalized medical advice.
-                 
-                 > **Analysis Basis**: Predictions are derived from model confidence patterns, statistical trends, and medical literature. They are meant to serve as supplementary information for healthcare providers.
-                 """)
-
-         # Display specific information based on predictions
-         st.markdown("### Analysis Details")
-         
-         if primary_prediction[0] == 'Glioma':
-             st.markdown("""
-             #### Key Information for Glioma:
-             - **Urgency Level**: [CRITICAL] High - Immediate medical attention recommended
-             - **Type**: Primary brain tumor originating from glial cells
-             - **Common Locations**: Can occur in brain or spine
-             - **Typical Symptoms**:
-               - Headaches, particularly in the morning
-               - Seizures
-               - Progressive neurological deficits
-               - Changes in mental status
-             
-             #### Recommended Next Steps:
-             1. Consult a neuro-oncologist immediately
-             2. Additional MRI with contrast recommended
-             3. Consider biopsy for grading
-             4. Discuss treatment options (surgery, radiation, chemotherapy)
-             """)
-
-         elif primary_prediction[0] == 'Meningioma':
-             st.markdown("""
-             #### Key Information for Meningioma:
-             - **Urgency Level**: [MODERATE] Moderate - Medical evaluation needed
-             - **Type**: Usually benign tumor in the meninges
-             - **Growth Rate**: Typically slow-growing
-             - **Typical Symptoms**:
-               - Headaches
-               - Vision problems
-               - Hearing loss
-               - Memory issues
-             
-             #### Recommended Next Steps:
-             1. Schedule consultation with a neurologist
-             2. Regular monitoring may be recommended
-             3. Discuss treatment options based on size and location
-             4. Follow-up MRI scans to monitor growth
-             """)
-
-         elif primary_prediction[0] == 'Pituitary':
-             st.markdown("""
-             #### Key Information for Pituitary Tumor:
-             - **Urgency Level**: [MODERATE] Moderate - Medical evaluation needed
-             - **Type**: Tumor in the pituitary gland
-             - **Impact**: May affect hormone production
-             - **Typical Symptoms**:
-               - Hormonal imbalances
-               - Vision changes
-               - Headaches
-               - Fatigue
-             
-             #### Recommended Next Steps:
-             1. Endocrinologist consultation recommended
-             2. Hormonal level testing
-             3. Visual field examination
-             4. Discussion of treatment options
-             """)
-
-         else:  # No Tumour
-             st.markdown("""
-             #### Assessment for No Tumor:
-             - **Status**: [NORMAL] No apparent tumor detected
-             - **Note**: Regular check-ups still recommended
-             
-             #### Recommended Next Steps:
-             1. Maintain regular medical check-ups
-             2. Monitor any persistent symptoms
-             3. Consider follow-up imaging if symptoms persist
-             4. Discuss other potential causes of symptoms with healthcare provider
-             """)
-
-         # General Disclaimer
-         st.markdown("""
-         ---
-         ### Important Disclaimer
-         - This analysis is based on AI interpretation and should not be considered a final diagnosis
-         - All results should be verified by qualified medical professionals
-         - Seek immediate medical attention if experiencing severe symptoms
-         - Regular medical check-ups are recommended regardless of these results
-         """)
-
-         # Additional Recommendations based on confidence
-         if primary_prediction[1] < HIGH_PROB_THRESHOLD:
-             st.warning("""
-             **Note on Prediction Confidence**
-             - The confidence level is below optimal threshold
-             - Additional medical imaging might be recommended
-             - Consultation with multiple specialists may be beneficial
-             """)
+@media (max-width: 640px) {
+  [data-testid="stMainBlockContainer"] { padding: 48px 16px 40px; }
+  [data-testid="stFileUploaderDropzone"]:has([data-testid="stFileUploaderDropzoneInstructions"]) { min-height: 200px; }
+  .bt-film { height: 320px; grid-template-columns: minmax(0, 1fr) 72px; gap: 12px; }
+  .bt-film figure img { width: 72px; height: 72px; }
+  .bt-result .bt-class { font-size: 36px; line-height: 40px; }
+  .bt-table .bt-weight { display: none; }
+}
+</style>
+"""
 
 
-         
+@st.cache_resource(show_spinner=False)
+def get_models():
+    """Load the four networks once and reuse them for every prediction."""
+    return load_models()
 
-         
+
+def png_data_uri(image):
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def read_scan(file):
+    """Open an upload as a grayscale or RGB image, the two modes the networks accept."""
+    image = ImageOps.exif_transpose(Image.open(file))
+    return image if image.mode in ("L", "RGB") else image.convert("RGB")
+
+
+def viewer_html(image, model_input, filename):
+    width, height = image.size
+    shown = image.copy()
+    shown.thumbnail((960, 960))
+    seen = Image.fromarray((np.clip(model_input, 0, 1) * 255).astype("uint8"))
+    return f"""
+    <div class="bt-film">
+      <span class="bt-tag bt-name">{escape(filename)}</span>
+      <span class="bt-tag bt-size">{width} × {height}</span>
+      <img class="bt-scan" src="{png_data_uri(shown)}" alt="Uploaded scan">
+      <figure><img src="{png_data_uri(seen)}" alt="The scan resized for the networks"><figcaption>As seen by the networks</figcaption></figure>
+    </div>"""
+
+
+def ballot_html(result=None):
+    """One row per network. Without a result the rows are shown as not run."""
+    rows = []
+    for i, name in enumerate(NETWORKS):
+        if result is None:
+            rows.append(f'<tr><th scope="row">{name}</th><td class="bt-wait">Not run</td><td class="bt-num bt-wait">–</td><td class="bt-num bt-weight bt-wait">–</td></tr>')
+            continue
+        scores = result["details"][i]["scores"]
+        vote = int(np.argmax(scores))
+        agrees = "bt-with" if CLASS_NAMES[vote] == result["label"] else ""
+        rows.append(
+            f'<tr class="{agrees}"><th scope="row">{name}</th>'
+            f'<td><span class="bt-mark">{DISPLAY_NAMES[CLASS_NAMES[vote]]}</span></td>'
+            f'<td class="bt-num">{scores[vote] * 100:.1f}%</td>'
+            f'<td class="bt-num bt-weight">{result["details"][i]["weight"] * 100:.1f}%</td></tr>'
+        )
+    return f"""
+    <table class="bt-table">
+      <thead><tr><th scope="col">Network</th><th scope="col">Vote</th><th scope="col" class="bt-num">Score</th><th scope="col" class="bt-num bt-weight">Weight</th></tr></thead>
+      <tbody>{"".join(rows)}</tbody>
+    </table>"""
+
+
+def bars_html(shares):
+    rows = []
+    for index in np.argsort(-shares, kind="stable"):
+        share = shares[index]
+        lead = "bt-lead" if share == shares.max() else ""
+        rows.append(
+            f'<span class="bt-label {lead}">{DISPLAY_NAMES[CLASS_NAMES[index]]}</span>'
+            f'<span class="bt-track" aria-hidden="true"><span class="bt-fill {lead}" style="width:{share * 100:.1f}%"></span></span>'
+            f'<span class="bt-val {lead}">{share * 100:.1f}%</span>'
+        )
+    return f'<div class="bt-bars">{"".join(rows)}</div>'
+
+
+def facts_html(pairs):
+    return '<dl class="bt-facts">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in pairs) + "</dl>"
+
+
+def list_html(items, ordered=False):
+    tag = "ol" if ordered else "ul"
+    return f'<{tag} class="bt-list">' + "".join(f"<li>{item}</li>" for item in items) + f"</{tag}>"
+
+
+def estimate_stage(share, tumor_type):
+    """Fixed rules that map vote share to a stage label. The scan is not measured."""
+    if tumor_type == "Glioma":
+        if share > 0.85:
+            return "Potentially advanced (III–IV)", "High"
+        if share > 0.70:
+            return "Potentially intermediate (II–III)", "Moderate to high"
+        return "Potentially early (I–II)", "Moderate"
+    if tumor_type == "Meningioma":
+        if share > 0.85:
+            return "Potentially grade II–III", "Moderate to high"
+        if share > 0.70:
+            return "Potentially grade I–II", "Moderate"
+        return "Potentially grade I", "Low to moderate"
+    if share > 0.85:
+        return "Potentially macroadenoma", "Moderate to high"
+    if share > 0.70:
+        return "Potentially microadenoma", "Moderate"
+    return "Early stage or small", "Low to moderate"
+
+
+def show_result(result):
+    shares = result["shares"]
+    label = result["label"]
+    ranked = np.argsort(-shares, kind="stable")
+    votes = [CLASS_NAMES[int(np.argmax(d["scores"]))] for d in result["details"]]
+    agreeing = votes.count(label)
+
+    caution = ""
+    if shares.max() < HIGH_SHARE:
+        second = ""
+        if shares[ranked[1]] > SECONDARY_SHARE:
+            second = f" {DISPLAY_NAMES[CLASS_NAMES[ranked[1]]]} took {shares[ranked[1]] * 100:.1f}% of the vote."
+        caution = (
+            f'<p class="bt-caution">The networks disagree.{second} Additional imaging '
+            "and a second specialist opinion may help.</p>"
+        )
+
+    st.html(f"""
+    <div class="bt-result" role="status">
+      <p class="bt-h3">Predicted class</p>
+      <h2 class="bt-class">{DISPLAY_NAMES[label]}</h2>
+      <p class="bt-agree">{agreeing} of {len(NETWORKS)} networks voted for this class</p>
+      {caution}
+      <div class="bt-section">{ballot_html(result)}</div>
+      <div class="bt-section"><p class="bt-h3">Share of the weighted vote</p>{bars_html(shares)}</div>
+    </div>""")
+
+
+def show_guidance(label):
+    guidance = GUIDANCE[label]
+    st.html(f"""
+    <div class="bt-section">
+      <h2 class="bt-h2">What this result means</h2>
+      <div class="bt-cols" style="margin-top:16px">
+        <div><p class="bt-h3">Key information</p>{facts_html(guidance["facts"])}</div>
+        <div><p class="bt-h3">Recommended next steps</p>{list_html(guidance["steps"], ordered=True)}</div>
+      </div>
+    </div>""")
+
+
+def show_estimates(result):
+    label = result["label"]
+    share = float(result["shares"].max())
+    stage, risk = estimate_stage(share, label)
+    progression = min(0.95, share * 1.2)
+    urgency = "High" if progression > 0.8 else "Moderate" if progression > 0.6 else "Low"
+    with st.expander("Rule-based stage and progression estimates"):
+        st.html(f"""
+        <p class="bt-p">These come from fixed rules applied to the predicted class and the vote share. Nothing in the scan is measured, so they are not a staging of this patient.</p>
+        <div class="bt-cols" style="margin-top:24px">
+          <div><p class="bt-h3">Estimates</p>{facts_html([
+              ("Stage", stage), ("Risk level", risk),
+              ("Progression risk", f"{progression * 100:.1f}%"), ("Intervention urgency", urgency)])}</div>
+          <div><p class="bt-h3">Typical course without treatment</p>{facts_html(GUIDANCE[label]["timeline"])}</div>
+          <div><p class="bt-h3">Recommended monitoring</p>{list_html(GUIDANCE[label]["monitoring"])}</div>
+        </div>""")
+
+
+def show_method(result):
+    shares = result["shares"]
+    ranked = np.sort(shares)[::-1]
+    entropy = abs(float(-np.sum(shares * np.log2(shares + 1e-10))))
+    certainty = 1 - entropy / np.log2(len(CLASS_NAMES))
+    with st.expander("How the result is calculated"):
+        st.html(f"""
+        <p class="bt-p">Each network picks one class and gives it its full weight. The class with the largest total wins. Scores and vote shares are not calibrated probabilities.</p>
+        <div class="bt-cols" style="margin-top:24px">
+          <div><p class="bt-h3">This vote</p>{facts_html([
+              ("Lead over second", f"{(ranked[0] - ranked[1]) * 100:.1f}%"),
+              ("Entropy", f"{entropy:.2f} bits"), ("Certainty", f"{certainty * 100:.1f}%")])}</div>
+          <div><p class="bt-h3">Image processing</p>{facts_html([
+              ("Input", "128 × 128 pixels"), ("Channels", "RGB (3)"), ("Values", "Scaled to 0–1")])}</div>
+          <div><p class="bt-h3">Network strengths</p>{facts_html([
+              ("DenseNet169", "Feature reuse and complex patterns"), ("VGG19", "Hierarchical features"),
+              ("Xception", "Spatial and channel-wise separation"), ("EfficientNetV2B2", "Accuracy with efficiency")])}</div>
+        </div>""")
+
+
+def show_reference():
+    st.html('<div class="bt-section"><h2 class="bt-h2">The four classes</h2></div>')
+    for tab, (name, info) in zip(st.tabs([DISPLAY_NAMES[n] for n in CLASS_REFERENCE]), CLASS_REFERENCE.items()):
+        with tab:
+            st.html(f"""
+            <p class="bt-p">{info["description"]}</p>
+            <div class="bt-cols" style="margin-top:24px">
+              <div><p class="bt-h3">{info["second_title"]}</p><p class="bt-p">{info["second"]}</p></div>
+              <div><p class="bt-h3">{info["third_title"]}</p><p class="bt-p">{info["third"]}</p></div>
+            </div>""")
+
+
+st.set_page_config(page_title="Brain Tumor Predictor", layout="wide")
+st.html(CSS)
+st.html("""
+<header class="bt-head">
+  <div>
+    <h1>Brain Tumor Predictor</h1>
+    <p>Four neural networks vote on whether a brain MRI shows a glioma, a meningioma, a pituitary tumor or no tumor</p>
+  </div>
+  <span class="bt-note">Screening support, not a diagnosis</span>
+</header>""")
+
+scan_column, result_column = st.columns(2, gap="large")
+
+with scan_column:
+    viewer = st.container()
+    file = st.file_uploader("Brain MRI image", type=["png", "jpg", "jpeg"], label_visibility="collapsed")
+
+    model_input = None
+    if file is None:
+        st.session_state.pop("result", None)
+    else:
+        try:
+            scan = read_scan(file)
+            model_input = image_preprocess(np.array(scan)).numpy()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            st.error("This file could not be read as an image. Export the scan again as PNG or JPG and upload it.")
+        else:
+            viewer.html(viewer_html(scan, model_input, file.name))
+
+    clicked = st.button("Predict", type="primary", width="stretch", disabled=model_input is None)
+    # Progress sits under the button so it is visible on phones, where the result is further down
+    progress = st.container()
+
+with result_column:
+    if clicked and model_input is not None:
+        st.session_state.pop("result", None)
+        try:
+            with progress, st.spinner("Loading the networks and analyzing the scan. The first run can take a minute."):
+                shares, label, details = ensemble_output(model_input, *get_models(), return_details=True)
+        except FileNotFoundError:
+            progress.error("Model files are missing. Check that all four .keras files are in the weights folder.")
+            st.stop()
+        except Exception as error:
+            progress.error(f"The scan could not be analyzed: {error}")
+            st.stop()
+        st.session_state["result"] = {"file_id": file.file_id, "shares": shares, "label": label, "details": details}
+
+    result = st.session_state.get("result")
+    if result and (file is None or result["file_id"] != file.file_id):
+        result = None
+
+    if result:
+        show_result(result)
+    else:
+        hint = "Press Predict to run the four networks on this scan" if model_input is not None else "Upload a scan to see how each network votes"
+        st.html(f"""
+        <h2 class="bt-h2">No result yet</h2>
+        <p class="bt-small" style="margin:4px 0 24px">{hint}</p>
+        {ballot_html()}""")
+
+if result:
+    show_guidance(result["label"])
+    if result["label"] != "No Tumour":
+        show_estimates(result)
+    show_method(result)
+
+show_reference()
+
+st.html("""
+<footer class="bt-foot">
+  <p class="bt-small">This analysis is produced by software and is not a final diagnosis. Have every result verified by a qualified medical professional, and seek immediate care for severe symptoms. Regular check-ups are recommended whatever the result.</p>
+</footer>""")

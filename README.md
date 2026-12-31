@@ -452,32 +452,30 @@ The Streamlit app is implemented in `App.py`.
 Main responsibilities:
 
 - Configure a wide Streamlit layout.
-- Display project title and class descriptions.
 - Accept an uploaded MRI image with `st.file_uploader`.
-- Display the preprocessed image.
-- Load all four models from `weights/`.
-- Run `ensemble_output`.
-- Display weighted vote scores, model weight information, and final prediction.
+- Display the uploaded scan next to the 128 x 128 image the models receive.
+- Load all four models from `weights/` once and keep them in memory with `st.cache_resource`.
+- Run `ensemble_output` with `return_details=True`.
+- Display the predicted class, each model's vote and score, and the weighted vote shares.
 - Compute additional metrics such as entropy, certainty, and confidence margin.
 - Show tumor-specific information and recommended next steps.
-- Show a medical disclaimer.
+- Describe the four classes and show a medical disclaimer.
 
 Streamlit flow:
 
 ```mermaid
 flowchart TD
-    A["Open Streamlit App"] --> B["Read UI Text and Tumor Descriptions"]
-    B --> C["Upload PNG, JPG, or JPEG MRI Image"]
+    A["Open Streamlit App"] --> C["Upload PNG, JPG, or JPEG MRI Image"]
     C --> D["Preprocess Image"]
     D --> E["Click Predict"]
     E --> F["Load Four Models from weights Folder"]
     F --> G["Run Ensemble Prediction"]
-    G --> H["Display Vote Scores and Primary Prediction"]
-    H --> I["Display Individual Model Weights"]
+    G --> H["Display Predicted Class"]
+    H --> I["Display Each Model Vote and the Vote Shares"]
     I --> J["Display Technical and Medical Disclaimer Sections"]
 ```
 
-The app loads models after the `Predict` button is clicked. Because all four model files are large, loading may take time, especially on CPU-only systems.
+The app loads models the first time the `Predict` button is clicked and reuses them for later predictions. Because all four model files are large, that first load may take time, especially on CPU-only systems.
 
 ## Flask API
 
@@ -688,7 +686,7 @@ Rename-Item -LiteralPath "weights\VGG19_model.keras" -NewName "VGG19_model .kera
 - The API risk assessment and temporal predictions are rule-based heuristics derived from the predicted class and vote score.
 - The model does not localize tumors or produce heatmaps.
 - The app should be used only with brain MRI images similar to the training data distribution.
-- The Streamlit app expects the user to upload an image before pressing `Predict`.
+- The Streamlit app keeps `Predict` disabled until a readable image is uploaded.
 - The Flask API expects multipart form data with the file field named `image`.
 - The model files are large, so cold starts can be slow.
 - The notebooks may contain Jupyter output artifacts and checkpoint copies that are not required for runtime.
@@ -714,7 +712,6 @@ Potential improvements:
 - Add Grad-CAM or similar heatmaps to explain model focus areas.
 - Calibrate model probabilities using validation data.
 - Average full softmax probability vectors instead of only hard argmax votes.
-- Add model caching to the Streamlit app to reduce repeated load time.
 - Standardize the VGG19 filename and download script path.
 - Add automated tests for preprocessing, model loading, API responses, and ensemble voting.
 - Add upload validation for file type, image dimensions, and empty submissions.

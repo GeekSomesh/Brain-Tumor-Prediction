@@ -25,7 +25,12 @@ def image_preprocess(image):
     image = tf.keras.layers.Rescaling(1.0 / 255.0)(image)
     return image
 
-def ensemble_output(image_input,densenet,vgg19,xception,effnet):
+def ensemble_output(image_input,densenet,vgg19,xception,effnet,return_details=False):
+  """Return the weighted vote per class and the winning class name.
+
+  With return_details=True a third value is returned: one dict per model, in
+  argument order, with its vote weight and its score for each class.
+  """
 
   class_names = ['Glioma', 'Meningioma', 'No Tumour', 'Pituitary']
 
@@ -57,6 +62,10 @@ def ensemble_output(image_input,densenet,vgg19,xception,effnet):
   class_label_idx = np.argmax(output_arr)
   print(class_label_idx)
   print(class_names[class_label_idx])
+  if return_details:
+    outputs = [densenet_output,vgg19_output,xception_output,effnet_output]
+    details = [{"weight": float(w), "scores": np.asarray(o,dtype=np.float64)[0]} for w,o in zip(model_weights,outputs)]
+    return output_arr,class_names[class_label_idx],details
   return output_arr,class_names[class_label_idx]
 
 
